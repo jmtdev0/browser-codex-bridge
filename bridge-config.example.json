@@ -1,0 +1,11 @@
+{
+  "host": "127.0.0.1",
+  "port": 3010,
+  "token": "replace-with-local-random-token",
+  "request_timeout_ms": 15000,
+  "capture_max_html_chars": 500000,
+  "capture_max_text_chars": 120000,
+  "capture_link_limit": 500,
+  "capture_control_limit": 300
+}
+

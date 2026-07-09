@@ -1,0 +1,9 @@
+node_modules/
+bridge-config.json
+extension/bridge_settings.js
+captures/
+data/
+logs/
+*.log
+*.tmp
+.env
