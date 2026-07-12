@@ -1,6 +1,6 @@
 {
   "name": "browser-codex-bridge",
-  "version": "0.3.1",
+  "version": "0.5.2",
   "private": true,
   "type": "module",
   "description": "Local token-gated browser bridge that gives Codex eyes and hands in your browser: tabs, HTML, screenshots, clicks, typing, and navigation.",

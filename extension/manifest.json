@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Browser-Codex Bridge",
-  "version": "0.3.1",
+  "version": "0.5.2",
   "minimum_chrome_version": "116",
-  "description": "Local token-gated bridge for listing browser tabs and capturing page HTML on demand.",
+  "description": "Local token-gated bridge for browser tabs, page HTML, screenshots, input, same-origin requests, and opt-in network capture.",
   "permissions": [
     "activeTab",
+    "debugger",
     "scripting",
     "storage",
     "tabs"

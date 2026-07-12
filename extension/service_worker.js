@@ -6,13 +6,20 @@ try {
 
 const BRIDGE_HTTP_URL = globalThis.BROWSER_CODEX_BRIDGE_HTTP_URL || "http://127.0.0.1:3010";
 const BRIDGE_TOKEN = globalThis.BROWSER_CODEX_BRIDGE_TOKEN || "";
-const EXTENSION_VERSION = "0.3.1";
+const EXTENSION_VERSION = "0.5.2";
+
+const NETWORK_MAX_EVENTS = 1000;
+const NETWORK_MAX_BODY_CHARS = 200000;
 
 let socket = null;
 let reconnectTimer = null;
 let reconnectDelayMs = 500;
 let pingTimer = null;
 let clientIdPromise = null;
+const networkSessions = new Map();
+
+chrome.debugger.onEvent.addListener(handleDebuggerEvent);
+chrome.debugger.onDetach.addListener(handleDebuggerDetach);
 
 connect();
 
@@ -21,6 +28,7 @@ chrome.runtime.onInstalled?.addListener(connect);
 chrome.tabs.onUpdated?.addListener(sendTabEvent);
 chrome.tabs.onRemoved?.addListener((tabId, removeInfo) => {
   sendToServer({ type: "tabRemoved", tabId, windowId: removeInfo.windowId });
+  void stopNetworkCapture({ tabId, reason: "tabRemoved", detach: false });
 });
 chrome.tabs.onActivated?.addListener((activeInfo) => {
   sendToServer({ type: "tabActivated", tabId: activeInfo.tabId, windowId: activeInfo.windowId });
@@ -121,8 +129,33 @@ async function handleServerMessage(message) {
       return;
     }
 
+    if (message.type === "requestTab") {
+      await sendCommandResult(message.commandId, await requestTab(message.payload || {}));
+      return;
+    }
+
     if (message.type === "screenshotTab") {
       await sendCommandResult(message.commandId, await screenshotTab(message.payload || {}));
+      return;
+    }
+
+    if (message.type === "startNetworkCapture") {
+      await sendCommandResult(message.commandId, await startNetworkCapture(message.payload || {}));
+      return;
+    }
+
+    if (message.type === "stopNetworkCapture") {
+      await sendCommandResult(message.commandId, await stopNetworkCapture(message.payload || {}));
+      return;
+    }
+
+    if (message.type === "getNetworkEvents") {
+      await sendCommandResult(message.commandId, await getNetworkEvents(message.payload || {}));
+      return;
+    }
+
+    if (message.type === "clearNetworkEvents") {
+      await sendCommandResult(message.commandId, await clearNetworkEvents(message.payload || {}));
       return;
     }
 
@@ -290,6 +323,37 @@ async function typeTab(options) {
   };
 }
 
+async function requestTab(options) {
+  const tab = await resolveTab(options);
+  if (!tab?.id) throw new Error("Could not resolve target tab");
+  if (!canCaptureUrl(tab.url)) {
+    throw new Error(`Cannot issue a browser request from this URL: ${tab.url || "unknown"}`);
+  }
+
+  const requestOptions = {
+    url: String(options.url || "").trim(),
+    method: String(options.method || "GET").toUpperCase(),
+    headers: options.headers && typeof options.headers === "object" ? options.headers : {},
+    body: options.body === undefined || options.body === null ? null : String(options.body),
+    bodyBase64: options.bodyBase64 === undefined || options.bodyBase64 === null ? null : String(options.bodyBase64),
+    maxResponseChars: clampNumber(Number(options.maxResponseChars ?? 200000), 1000, 2000000),
+  };
+
+  const frames = await chrome.scripting.executeScript({
+    target: { tabId: tab.id, frameIds: [0] },
+    world: "MAIN",
+    func: performSameOriginRequest,
+    args: [requestOptions],
+  });
+  if (frames[0]?.error) throw new Error(frames[0].error.message || String(frames[0].error));
+
+  return {
+    tab: summarizeTab(await chrome.tabs.get(tab.id)),
+    requestedAt: new Date().toISOString(),
+    result: frames[0]?.result || null,
+  };
+}
+
 async function screenshotTab(options) {
   const tab = await resolveTab(options);
   if (!tab?.id) throw new Error("Could not resolve target tab");
@@ -312,6 +376,274 @@ async function screenshotTab(options) {
     format,
     dataUrl,
   };
+}
+
+async function startNetworkCapture(options) {
+  const tab = await resolveTab(options);
+  if (!tab?.id) throw new Error("Could not resolve target tab");
+  if (!canCaptureUrl(tab.url)) {
+    throw new Error(`Cannot capture network traffic for this URL: ${tab.url || "unknown"}`);
+  }
+
+  if (networkSessions.has(tab.id)) {
+    throw new Error(`Network capture is already active for tab ${tab.id}`);
+  }
+
+  const session = {
+    tabId: tab.id,
+    windowId: tab.windowId,
+    startedAt: new Date().toISOString(),
+    includeBodies: Boolean(options.includeBodies),
+    includeHeaders: Boolean(options.includeHeaders),
+    redactSensitive: options.redactSensitive !== false,
+    maxBodyChars: clampNumber(Number(options.maxBodyChars ?? NETWORK_MAX_BODY_CHARS), 1000, NETWORK_MAX_BODY_CHARS),
+    maxEvents: clampNumber(Number(options.maxEvents ?? NETWORK_MAX_EVENTS), 1, NETWORK_MAX_EVENTS),
+    urlContains: String(options.urlContains || "").trim(),
+    events: [],
+    requests: new Map(),
+    sequence: 0,
+    detached: false,
+  };
+
+  try {
+    await chrome.debugger.attach({ tabId: tab.id }, "1.3");
+    await chrome.debugger.sendCommand({ tabId: tab.id }, "Network.enable", {
+      maxTotalBufferSize: 10_000_000,
+      maxResourceBufferSize: 1_000_000,
+    });
+  } catch (error) {
+    await chrome.debugger.detach({ tabId: tab.id }).catch(() => {});
+    throw new Error(`Could not start network capture: ${error.message}`);
+  }
+
+  networkSessions.set(tab.id, session);
+  return networkSessionSummary(session, tab);
+}
+
+async function stopNetworkCapture(options) {
+  const tabId = Number(options.tabId);
+  if (!Number.isInteger(tabId)) throw new Error("Network capture requires tabId");
+
+  const session = networkSessions.get(tabId);
+  if (!session) return { stopped: false, tabId, reason: "not-active" };
+  networkSessions.delete(tabId);
+
+  if (options.detach !== false) {
+    await chrome.debugger.detach({ tabId }).catch(() => {});
+  }
+
+  return {
+    stopped: true,
+    tabId,
+    reason: options.reason || "requested",
+    eventCount: session.events.length,
+    startedAt: session.startedAt,
+    stoppedAt: new Date().toISOString(),
+  };
+}
+
+async function getNetworkEvents(options) {
+  const tabId = Number(options.tabId);
+  if (!Number.isInteger(tabId)) throw new Error("Network events require tabId");
+
+  const session = networkSessions.get(tabId);
+  if (!session) return { active: false, tabId, events: [] };
+
+  return {
+    active: true,
+    tabId,
+    startedAt: session.startedAt,
+    options: {
+      includeBodies: session.includeBodies,
+      includeHeaders: session.includeHeaders,
+      redactSensitive: session.redactSensitive,
+      urlContains: session.urlContains || null,
+    },
+    events: session.events,
+  };
+}
+
+async function clearNetworkEvents(options) {
+  const tabId = Number(options.tabId);
+  if (!Number.isInteger(tabId)) throw new Error("Clearing network events requires tabId");
+
+  const session = networkSessions.get(tabId);
+  if (!session) return { cleared: false, tabId, reason: "not-active" };
+  session.events = [];
+  session.requests.clear();
+  session.sequence = 0;
+  return { cleared: true, tabId, clearedAt: new Date().toISOString() };
+}
+
+function handleDebuggerEvent(source, method, params = {}) {
+  const session = networkSessions.get(source.tabId);
+  if (!session) return;
+
+  if (method === "Network.requestWillBeSent") {
+    if (!shouldCaptureNetworkUrl(session, params.request?.url)) return;
+    const event = {
+      sequence: ++session.sequence,
+      requestId: String(params.requestId || ""),
+      timestamp: new Date().toISOString(),
+      url: sanitizeUrl(params.request?.url, session.redactSensitive),
+      resourceType: params.type || null,
+      request: {
+        method: params.request?.method || null,
+        headers: session.includeHeaders ? sanitizeHeaders(params.request?.headers, session.redactSensitive) : undefined,
+        postData: session.includeBodies
+          ? sanitizeBody(params.request?.postData, session).slice(0, session.maxBodyChars)
+          : undefined,
+      },
+      response: null,
+      body: null,
+      error: null,
+    };
+
+    session.requests.set(String(params.requestId), event);
+    appendNetworkEvent(session, event);
+    return;
+  }
+
+  const event = session.requests.get(String(params.requestId));
+  if (!event) return;
+
+  if (method === "Network.responseReceived") {
+    event.response = {
+      status: params.response?.status ?? null,
+      statusText: params.response?.statusText || null,
+      mimeType: params.response?.mimeType || null,
+      protocol: params.response?.protocol || null,
+      headers: session.includeHeaders ? sanitizeHeaders(params.response?.headers, session.redactSensitive) : undefined,
+    };
+    return;
+  }
+
+  if (method === "Network.loadingFailed") {
+    event.error = {
+      errorText: params.errorText || null,
+      canceled: Boolean(params.canceled),
+    };
+    return;
+  }
+
+  if (method === "Network.loadingFinished" && session.includeBodies && shouldReadResponseBody(event)) {
+    void readResponseBody(source, session, event);
+  }
+}
+
+function handleDebuggerDetach(source, reason) {
+  const session = networkSessions.get(source.tabId);
+  if (!session) return;
+  session.detached = true;
+  networkSessions.delete(source.tabId);
+  for (const event of session.events) {
+    if (!event.error) event.error = { errorText: `Debugger detached: ${reason || "unknown reason"}`, canceled: false };
+  }
+}
+
+async function readResponseBody(source, session, event) {
+  try {
+    const result = await chrome.debugger.sendCommand(source, "Network.getResponseBody", { requestId: event.requestId });
+    if (!result) {
+      event.body = { captured: false, reason: "binary-or-base64-response" };
+      return;
+    }
+
+    const rawBody = result.base64Encoded ? decodeBase64Text(result.body) : String(result.body || "");
+    if (rawBody === null) {
+      event.body = { captured: false, reason: "binary-or-base64-response" };
+      return;
+    }
+
+    const body = sanitizeBody(rawBody, session);
+    event.body = {
+      captured: true,
+      truncated: body.length > session.maxBodyChars,
+      text: body.slice(0, session.maxBodyChars),
+    };
+  } catch (error) {
+    event.body = { captured: false, reason: error.message };
+  }
+}
+
+function decodeBase64Text(value) {
+  try {
+    const binary = atob(String(value || ""));
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    return new TextDecoder("utf-8").decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function shouldCaptureNetworkUrl(session, url) {
+  if (!/^https?:\/\//i.test(String(url || ""))) return false;
+  return !session.urlContains || String(url).toLowerCase().includes(session.urlContains.toLowerCase());
+}
+
+function shouldReadResponseBody(event) {
+  const mimeType = String(event.response?.mimeType || "").toLowerCase();
+  return mimeType.includes("json") || mimeType.includes("text") || mimeType.includes("javascript") || mimeType.includes("xml") || mimeType.includes("multipart");
+}
+
+function sanitizeUrl(value, redactSensitive) {
+  const raw = String(value || "");
+  if (!redactSensitive) return raw;
+
+  try {
+    const url = new URL(raw);
+    for (const [name] of url.searchParams) {
+      if (isSensitiveName(name)) url.searchParams.set(name, "[REDACTED]");
+    }
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
+function isSensitiveName(name) {
+  return /authorization|cookie|token|secret|password|passwd|api[_-]?key|session/i.test(String(name || ""));
+}
+
+function appendNetworkEvent(session, event) {
+  session.events.push(event);
+  while (session.events.length > session.maxEvents) {
+    const removed = session.events.shift();
+    if (removed?.requestId) session.requests.delete(removed.requestId);
+  }
+}
+
+function networkSessionSummary(session, tab) {
+  return {
+    started: true,
+    tab: summarizeTab(tab),
+    startedAt: session.startedAt,
+    options: {
+      includeBodies: session.includeBodies,
+      includeHeaders: session.includeHeaders,
+      redactSensitive: session.redactSensitive,
+      maxBodyChars: session.maxBodyChars,
+      maxEvents: session.maxEvents,
+      urlContains: session.urlContains || null,
+    },
+  };
+}
+
+function sanitizeHeaders(headers, redactSensitive) {
+  if (!headers || typeof headers !== "object") return {};
+  return Object.fromEntries(Object.entries(headers).map(([name, value]) => [
+    name,
+    redactSensitive && isSensitiveName(name) ? "[REDACTED]" : String(value),
+  ]));
+}
+
+function sanitizeBody(value, session) {
+  let body = String(value ?? "");
+  if (session.redactSensitive) {
+    body = body.replace(/(bearer\s+)[^\s"']+/gi, "$1[REDACTED]");
+    body = body.replace(/(["']?(?:password|passwd|secret|token|access_token|refresh_token|id_token|api[_-]?key|authorization|cookie)["']?\s*[:=]\s*["'])([^"']*)(["'])/gi, "$1[REDACTED]$3");
+  }
+  return body;
 }
 
 async function activateTab(tab) {
@@ -684,6 +1016,59 @@ function capturePage(options) {
   function cssAttrEscape(value) {
     return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   }
+}
+
+async function performSameOriginRequest(options) {
+  const target = new URL(options.url, location.href);
+  if (target.origin !== location.origin) {
+    throw new Error(`Request must stay on the tab origin: ${location.origin}`);
+  }
+
+  const method = String(options.method || "GET").toUpperCase();
+  const allowedMethods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+  if (!allowedMethods.has(method)) throw new Error(`Unsupported request method: ${method}`);
+
+  const forbiddenHeader = /^(?:cookie|host|origin|referer|content-length|connection|proxy-|sec-)/i;
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(options.headers || {})) {
+    if (forbiddenHeader.test(name)) throw new Error(`Browser-controlled header is not allowed: ${name}`);
+    headers.set(name, String(value));
+  }
+
+  let requestBody = options.body;
+  if (options.bodyBase64 !== null && options.bodyBase64 !== undefined) {
+    const binary = atob(options.bodyBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    requestBody = bytes;
+  }
+
+  const response = await fetch(target.href, {
+    method,
+    headers,
+    body: method === "GET" || method === "HEAD" ? undefined : requestBody,
+    credentials: "include",
+    redirect: "manual",
+    cache: "no-store",
+  });
+
+  const responseHeaders = {};
+  for (const [name, value] of response.headers.entries()) responseHeaders[name] = value;
+  const contentType = response.headers.get("content-type") || "";
+  const textLike = /(?:json|xml|text|javascript|x-www-form-urlencoded|multipart\/mixed)/i.test(contentType);
+  const responseText = method === "HEAD" || !textLike ? null : await response.text();
+  const max = options.maxResponseChars;
+
+  return {
+    ok: response.ok,
+    status: response.status,
+    statusText: response.statusText,
+    url: response.url || target.href,
+    redirected: response.redirected,
+    headers: responseHeaders,
+    body: responseText === null ? null : responseText.slice(0, max),
+    bodyTruncated: responseText !== null && responseText.length > max,
+  };
 }
 
 function performClick(options) {

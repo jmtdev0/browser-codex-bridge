@@ -169,6 +169,18 @@ async function handleHttp(request, response) {
       return;
     }
 
+    if (request.method === "POST" && url.pathname === "/request") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      const payload = requestOptionsFromBody(body);
+      if (payload.tabId === undefined && payload.windowId === undefined) {
+        throw httpError(400, "Browser request requires tabId or windowId");
+      }
+      if (!payload.url) throw httpError(400, "Browser request requires url");
+      writeJson(response, 200, await sendCommand(client, "requestTab", payload, body.timeoutMs));
+      return;
+    }
+
     if (request.method === "POST" && url.pathname === "/screenshot") {
       const body = await readJsonBody(request);
       const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
@@ -179,6 +191,42 @@ async function handleHttp(request, response) {
       const saved = body.save === false ? result : await saveScreenshotResult(result, body.name);
       if (body.includeDataUrl !== true) delete saved.dataUrl;
       writeJson(response, 200, saved);
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/network/start") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      const payload = networkOptionsFromBody(body);
+      if (payload.tabId === undefined && payload.windowId === undefined) {
+        throw httpError(400, "Network capture requires tabId or windowId");
+      }
+      writeJson(response, 200, await sendCommand(client, "startNetworkCapture", payload, body.timeoutMs));
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/network/stop") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      const payload = { tabId: body.tabId, reason: body.reason, detach: body.detach };
+      if (payload.tabId === undefined) throw httpError(400, "Stopping network capture requires tabId");
+      writeJson(response, 200, await sendCommand(client, "stopNetworkCapture", payload, body.timeoutMs));
+      return;
+    }
+
+    if (request.method === "GET" && url.pathname === "/network/events") {
+      const client = resolveClient(url.searchParams.get("clientId"));
+      const tabId = Number(url.searchParams.get("tabId"));
+      if (!Number.isInteger(tabId)) throw httpError(400, "Network events require a numeric tabId");
+      writeJson(response, 200, await sendCommand(client, "getNetworkEvents", { tabId }));
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/network/clear") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      if (body.tabId === undefined) throw httpError(400, "Clearing network events requires tabId");
+      writeJson(response, 200, await sendCommand(client, "clearNetworkEvents", { tabId: body.tabId }, body.timeoutMs));
       return;
     }
 
@@ -197,7 +245,12 @@ async function handleHttp(request, response) {
         "POST /navigate",
         "POST /click",
         "POST /type",
+        "POST /request",
         "POST /screenshot",
+        "POST /network/start",
+        "POST /network/stop",
+        "GET /network/events?tabId=...&clientId=...",
+        "POST /network/clear",
       ],
     });
   } catch (error) {
@@ -380,6 +433,33 @@ function actionOptionsFromBody(body) {
     clear: body.clear,
     pressEnter: body.pressEnter,
     timeoutMs: body.timeoutMs,
+  };
+}
+
+function requestOptionsFromBody(body) {
+  return {
+    tabId: body.tabId,
+    windowId: body.windowId,
+    url: body.url,
+    method: body.method,
+    headers: body.headers,
+    body: body.body,
+    bodyBase64: body.bodyBase64,
+    maxResponseChars: body.maxResponseChars,
+    timeoutMs: body.timeoutMs,
+  };
+}
+
+function networkOptionsFromBody(body) {
+  return {
+    tabId: body.tabId,
+    windowId: body.windowId,
+    includeBodies: body.includeBodies === true,
+    includeHeaders: body.includeHeaders === true,
+    redactSensitive: body.redactSensitive !== false,
+    maxBodyChars: body.maxBodyChars,
+    maxEvents: body.maxEvents,
+    urlContains: body.urlContains,
   };
 }
 

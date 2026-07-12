@@ -14,6 +14,8 @@ This is useful when a site is logged in, protected by normal browser state, diff
 - Navigate a tab to a new URL.
 - Click by selector, visible text, or viewport coordinates.
 - Type into `input`, `textarea`, or `contenteditable` elements by selector or coordinates.
+- Issue deliberate same-origin requests using the selected tab's authenticated session.
+- Capture filtered network metadata and text responses for one selected tab, on demand.
 - Work with Brave, Chrome, and other Chromium-compatible browsers that support MV3 extensions.
 
 ## Architecture
@@ -177,6 +179,46 @@ Invoke-RestMethod http://127.0.0.1:3010/type -Method Post -Headers $headers -Con
   ConvertTo-Json -Depth 8
 ```
 
+Issue a same-origin request through the selected tab. Browser-controlled headers such as
+`Cookie`, `Origin`, and `Host` are rejected:
+
+```powershell
+$body = @{
+  clientId = $tab.clientId
+  tabId = $tab.id
+  url = "https://example.com/api/items/123"
+  method = "GET"
+  headers = @{ Accept = "application/json" }
+} | ConvertTo-Json -Depth 6
+
+Invoke-RestMethod http://127.0.0.1:3010/request -Method Post -Headers $headers -ContentType "application/json" -Body $body |
+  ConvertTo-Json -Depth 8
+```
+
+Start an opt-in network capture for one tab:
+
+```powershell
+$body = @{
+  clientId = $tab.clientId
+  tabId = $tab.id
+  includeBodies = $true
+  includeHeaders = $false
+  redactSensitive = $true
+  urlContains = "example.com"
+  maxEvents = 500
+} | ConvertTo-Json
+
+Invoke-RestMethod http://127.0.0.1:3010/network/start -Method Post -Headers $headers -ContentType "application/json" -Body $body
+Invoke-RestMethod "http://127.0.0.1:3010/network/events?tabId=$($tab.id)&clientId=$($tab.clientId)" -Headers $headers
+
+$body = @{ clientId = $tab.clientId; tabId = $tab.id } | ConvertTo-Json
+Invoke-RestMethod http://127.0.0.1:3010/network/stop -Method Post -Headers $headers -ContentType "application/json" -Body $body
+```
+
+Network capture is disabled by default, kept in memory, bounded by configurable limits,
+and redacts common credential fields unless explicitly disabled. Use it only on systems
+you own or are authorized to test.
+
 ## Endpoints
 
 - `GET /health`
@@ -191,6 +233,11 @@ Invoke-RestMethod http://127.0.0.1:3010/type -Method Post -Headers $headers -Con
 - `POST /navigate`
 - `POST /click`
 - `POST /type`
+- `POST /request`
+- `POST /network/start`
+- `POST /network/stop`
+- `GET /network/events?tabId=...&clientId=...`
+- `POST /network/clear`
 
 ## Limits
 
@@ -198,7 +245,10 @@ The bridge cannot operate browser-internal pages such as `chrome://` or `brave:/
 
 Some site content may live inside closed shadow roots, cross-origin iframes, PDFs, canvases, video, or media elements. Screenshots can still help with visual inspection, but DOM capture may not expose every internal detail.
 
+Network capture uses Chrome DevTools Protocol and cannot attach while another debugger,
+such as DevTools, controls the same tab. Incognito tabs require explicitly enabling the
+extension in incognito mode.
+
 ## License
 
 MIT
-
