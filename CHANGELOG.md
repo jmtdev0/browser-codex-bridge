@@ -2,6 +2,12 @@
 
 All notable changes to Browser-Codex Bridge are documented here.
 
+## 0.6.1 - 2026-07-19
+
+### Added
+
+- A dedicated Browser-Codex Bridge logo and Chrome extension icons at 16, 32, 48, and 128 pixels.
+
 ## 0.6.0 - 2026-07-19
 
 ### Added

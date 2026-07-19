@@ -2,7 +2,9 @@
 
 Browser-Codex Bridge is a local Manifest V3 browser extension plus a token-gated localhost server that gives Codex practical **eyes and hands in your browser**.
 
-Current release: **0.6.0**.
+![Browser-Codex Bridge logo](extension/icons/icon128.png)
+
+Current release: **0.6.1**.
 
 The goal is to make web workflows direct: Codex can list your open Brave/Chrome tabs, read page text and sanitized HTML, take screenshots that it can inspect, navigate to URLs, click controls, and type into editable fields when you ask it to.
 

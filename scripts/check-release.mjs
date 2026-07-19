@@ -33,7 +33,14 @@ const forbiddenNames = new Set([
   "bridge-config.json",
   "bridge_settings.js",
 ]);
-const forbiddenExtensions = new Set([".png", ".jpg", ".jpeg", ".webp", ".msg", ".xlsx"]);
+const allowedImages = new Set([
+  "extension/icons/icon16.png",
+  "extension/icons/icon32.png",
+  "extension/icons/icon48.png",
+  "extension/icons/icon128.png",
+]);
+const imageExtensions = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+const forbiddenExtensions = new Set([".msg", ".xlsx"]);
 const forbiddenContent = [
   /pexels/i,
   /bugcrowd/i,
@@ -49,6 +56,10 @@ for (const file of await listFiles(root)) {
   const relative = path.relative(root, file).replaceAll("\\", "/");
   if (relative.startsWith(".git/") || relative.startsWith("node_modules/")) continue;
   if (forbiddenNames.has(path.basename(file))) throw new Error(`Private config must not be published: ${relative}`);
+  if (imageExtensions.has(path.extname(file).toLowerCase())) {
+    if (!allowedImages.has(relative)) throw new Error(`Unapproved image artifact must not be published: ${relative}`);
+    continue;
+  }
   if (forbiddenExtensions.has(path.extname(file).toLowerCase())) throw new Error(`Capture or binary artifact must not be published: ${relative}`);
 
   if (relative === "scripts/check-release.mjs") continue;
