@@ -2,6 +2,8 @@
 
 Browser-Codex Bridge is a local Manifest V3 browser extension plus a token-gated localhost server that gives Codex practical **eyes and hands in your browser**.
 
+Current release: **0.6.0**.
+
 The goal is to make web workflows direct: Codex can list your open Brave/Chrome tabs, read page text and sanitized HTML, take screenshots that it can inspect, navigate to URLs, click controls, and type into editable fields when you ask it to.
 
 This is useful when a site is logged in, protected by normal browser state, difficult to fetch with plain HTTP, or easier to operate through the real browser UI.
@@ -12,10 +14,14 @@ This is useful when a site is logged in, protected by normal browser state, diff
 - Capture visible text, headings, links, controls, and sanitized HTML from a tab.
 - Save a screenshot of the visible tab to disk.
 - Navigate a tab to a new URL.
-- Click by selector, visible text, or viewport coordinates.
-- Type into `input`, `textarea`, or `contenteditable` elements by selector or coordinates.
+- Duplicate or close tabs and use browser back, forward, and reload operations.
+- Click by selector, visible text, or viewport coordinates, with optional trusted input through Chrome DevTools Protocol.
+- Type into `input`, `textarea`, or `contenteditable` elements, with optional trusted keyboard input for framework-controlled fields.
+- Set local files on an `input[type=file]` without submitting the surrounding form.
 - Issue deliberate same-origin requests using the selected tab's authenticated session.
 - Capture filtered network metadata and text responses for one selected tab, on demand.
+- Arm a bounded one-shot request intercept that records and aborts one matching request.
+- Update SAP UI5 date controls and CodeMirror editors through their public component APIs.
 - Work with Brave, Chrome, and other Chromium-compatible browsers that support MV3 extensions.
 
 ## Architecture
@@ -51,6 +57,10 @@ Do not expose the server to a network interface. Do not commit `bridge-config.js
 The extension requests broad host permissions because the whole point is to let Codex inspect arbitrary pages you choose, and because browser screenshots require broad capture permission in this remote-control flow.
 
 Before sharing logs, screenshots, or captured HTML, review them for secrets, personal data, account information, tokens, wallet addresses, private messages, or other sensitive content.
+
+Trusted clicks, trusted typing, file selection, same-origin requests, and network interception are explicit opt-in operations. Use them only on pages and accounts you are authorized to operate. Network sessions are bounded, held in extension memory, and removed when stopped or when the target tab closes.
+
+The one-shot interceptor deliberately aborts its matching request after capturing the sanitized URL and request body. It is intended for controlled observation before a potentially state-changing request reaches the server.
 
 This project is not affiliated with OpenAI.
 
@@ -157,6 +167,7 @@ $body = @{
   clientId = $tab.clientId
   tabId = $tab.id
   text = "Next"
+  trusted = $true
   waitMs = 1000
 } | ConvertTo-Json
 
@@ -173,11 +184,32 @@ $body = @{
   selector = "textarea"
   text = "Typed by Codex through Browser-Codex Bridge."
   clear = $true
+  trusted = $true
 } | ConvertTo-Json
 
 Invoke-RestMethod http://127.0.0.1:3010/type -Method Post -Headers $headers -ContentType "application/json" -Body $body |
   ConvertTo-Json -Depth 8
 ```
+
+Trusted input attaches the Chrome debugger only for the duration of the operation. Leave
+`trusted` unset to use ordinary DOM events.
+
+Select a local file without submitting the form:
+
+```powershell
+$body = @{
+  clientId = $tab.clientId
+  tabId = $tab.id
+  selector = "input[type=file]"
+  files = @("C:\\path\\to\\owned-test-file.png")
+} | ConvertTo-Json
+
+Invoke-RestMethod http://127.0.0.1:3010/file-input -Method Post -Headers $headers -ContentType "application/json" -Body $body |
+  ConvertTo-Json -Depth 8
+```
+
+The paths are resolved on the machine running the browser. The bridge validates that the
+selector identifies a file input and does not submit the form.
 
 Issue a same-origin request through the selected tab. Browser-controlled headers such as
 `Cookie`, `Origin`, and `Host` are rejected:
@@ -231,13 +263,23 @@ you own or are authorized to test.
 - `POST /capture`
 - `POST /screenshot`
 - `POST /navigate`
+- `POST /duplicate`
+- `POST /close`
+- `POST /back`
+- `POST /forward`
+- `POST /reload`
 - `POST /click`
 - `POST /type`
+- `POST /file-input`
 - `POST /request`
+- `POST /ui5/set-date`
+- `POST /codemirror/set`
 - `POST /network/start`
 - `POST /network/stop`
 - `GET /network/events?tabId=...&clientId=...`
 - `POST /network/clear`
+- `POST /network/intercept/arm`
+- `GET /network/intercepts?tabId=...&clientId=...`
 
 ## Limits
 
@@ -248,6 +290,17 @@ Some site content may live inside closed shadow roots, cross-origin iframes, PDF
 Network capture uses Chrome DevTools Protocol and cannot attach while another debugger,
 such as DevTools, controls the same tab. Incognito tabs require explicitly enabling the
 extension in incognito mode.
+
+## Release Checks
+
+Run the offline release checks before publishing:
+
+```powershell
+npm run check
+```
+
+This verifies JavaScript syntax, version consistency, ignored local configuration, and
+the absence of known private paths, target-specific domains, credentials, and capture artifacts.
 
 ## License
 

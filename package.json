@@ -1,12 +1,13 @@
 {
   "name": "browser-codex-bridge",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
-  "description": "Local token-gated browser bridge that gives Codex eyes and hands in your browser: tabs, HTML, screenshots, clicks, typing, and navigation.",
+  "description": "Local token-gated bridge that gives Codex on-demand browser inspection, trusted interaction, and bounded network capture.",
   "scripts": {
     "start": "node server.mjs",
-    "smoke": "node scripts/smoke-test.mjs"
+    "smoke": "node scripts/smoke-test.mjs",
+    "check": "node scripts/check-release.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

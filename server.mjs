@@ -147,6 +147,46 @@ async function handleHttp(request, response) {
       return;
     }
 
+    if (request.method === "POST" && url.pathname === "/duplicate") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      const payload = actionOptionsFromBody(body);
+      writeJson(response, 200, await sendCommand(client, "duplicateTab", payload, body.timeoutMs));
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/close") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      const payload = actionOptionsFromBody(body);
+      writeJson(response, 200, await sendCommand(client, "closeTab", payload, body.timeoutMs));
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/back") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      const payload = actionOptionsFromBody(body);
+      writeJson(response, 200, await sendCommand(client, "goBackTab", payload, body.timeoutMs));
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/forward") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      const payload = actionOptionsFromBody(body);
+      writeJson(response, 200, await sendCommand(client, "goForwardTab", payload, body.timeoutMs));
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/reload") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      const payload = actionOptionsFromBody(body);
+      writeJson(response, 200, await sendCommand(client, "reloadTab", payload, body.timeoutMs));
+      return;
+    }
+
     if (request.method === "POST" && url.pathname === "/click") {
       const body = await readJsonBody(request);
       const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
@@ -169,6 +209,18 @@ async function handleHttp(request, response) {
       return;
     }
 
+    if (request.method === "POST" && url.pathname === "/file-input") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      const payload = actionOptionsFromBody(body);
+      if (!payload.selector) throw httpError(400, "File input requires a selector");
+      if (!Array.isArray(payload.files) || payload.files.length < 1 || payload.files.length > 10) {
+        throw httpError(400, "File input requires between 1 and 10 file paths");
+      }
+      writeJson(response, 200, await sendCommand(client, "setFileInput", payload, body.timeoutMs));
+      return;
+    }
+
     if (request.method === "POST" && url.pathname === "/request") {
       const body = await readJsonBody(request);
       const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
@@ -178,6 +230,41 @@ async function handleHttp(request, response) {
       }
       if (!payload.url) throw httpError(400, "Browser request requires url");
       writeJson(response, 200, await sendCommand(client, "requestTab", payload, body.timeoutMs));
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/ui5/set-date") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      if (body.tabId === undefined && body.windowId === undefined) {
+        throw httpError(400, "UI5 date update requires tabId or windowId");
+      }
+      if (!body.controlId) throw httpError(400, "UI5 date update requires controlId");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.date || ""))) {
+        throw httpError(400, "UI5 date update requires date in YYYY-MM-DD format");
+      }
+      writeJson(response, 200, await sendCommand(client, "setUi5Date", {
+        tabId: body.tabId,
+        windowId: body.windowId,
+        controlId: body.controlId,
+        date: body.date,
+      }, body.timeoutMs));
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/codemirror/set") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      if (body.tabId === undefined && body.windowId === undefined) {
+        throw httpError(400, "CodeMirror update requires tabId or windowId");
+      }
+      if (!body.selector) throw httpError(400, "CodeMirror update requires selector");
+      writeJson(response, 200, await sendCommand(client, "setCodeMirrorValue", {
+        tabId: body.tabId,
+        windowId: body.windowId,
+        selector: body.selector,
+        text: String(body.text || ""),
+      }, body.timeoutMs));
       return;
     }
 
@@ -208,7 +295,7 @@ async function handleHttp(request, response) {
     if (request.method === "POST" && url.pathname === "/network/stop") {
       const body = await readJsonBody(request);
       const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
-      const payload = { tabId: body.tabId, reason: body.reason, detach: body.detach };
+      const payload = { tabId: body.tabId, reason: body.reason };
       if (payload.tabId === undefined) throw httpError(400, "Stopping network capture requires tabId");
       writeJson(response, 200, await sendCommand(client, "stopNetworkCapture", payload, body.timeoutMs));
       return;
@@ -230,6 +317,29 @@ async function handleHttp(request, response) {
       return;
     }
 
+    if (request.method === "POST" && url.pathname === "/network/intercept/arm") {
+      const body = await readJsonBody(request);
+      const client = resolveClient(body.clientId || url.searchParams.get("clientId"));
+      if (body.tabId === undefined) throw httpError(400, "Arming an intercept requires tabId");
+      if (!body.urlContains) throw httpError(400, "Arming an intercept requires urlContains");
+      const payload = {
+        tabId: body.tabId,
+        method: body.method,
+        urlContains: body.urlContains,
+        redactSensitive: body.redactSensitive !== false,
+      };
+      writeJson(response, 200, await sendCommand(client, "armNetworkIntercept", payload, body.timeoutMs));
+      return;
+    }
+
+    if (request.method === "GET" && url.pathname === "/network/intercepts") {
+      const client = resolveClient(url.searchParams.get("clientId"));
+      const tabId = Number(url.searchParams.get("tabId"));
+      if (!Number.isInteger(tabId)) throw httpError(400, "Network intercepts require a numeric tabId");
+      writeJson(response, 200, await sendCommand(client, "getNetworkIntercepts", { tabId }));
+      return;
+    }
+
     writeJson(response, 404, {
       ok: false,
       error: "Not found",
@@ -243,14 +353,24 @@ async function handleHttp(request, response) {
         "GET /active/html?clientId=...",
         "POST /capture",
         "POST /navigate",
+        "POST /duplicate",
+        "POST /close",
+        "POST /back",
+        "POST /forward",
+        "POST /reload",
         "POST /click",
         "POST /type",
+        "POST /file-input",
         "POST /request",
+        "POST /ui5/set-date",
+        "POST /codemirror/set",
         "POST /screenshot",
         "POST /network/start",
         "POST /network/stop",
         "GET /network/events?tabId=...&clientId=...",
         "POST /network/clear",
+        "POST /network/intercept/arm",
+        "GET /network/intercepts?tabId=...&clientId=...",
       ],
     });
   } catch (error) {
@@ -422,16 +542,19 @@ function actionOptionsFromBody(body) {
     selector: body.selector,
     text: body.text,
     value: body.value,
+    files: body.files,
     x: body.x,
     y: body.y,
     button: body.button,
     active: body.active,
     activate: body.activate,
+    bypassCache: body.bypassCache,
     waitMs: body.waitMs,
     preTypeWaitMs: body.preTypeWaitMs,
     scrollIntoView: body.scrollIntoView,
     clear: body.clear,
     pressEnter: body.pressEnter,
+    trusted: body.trusted,
     timeoutMs: body.timeoutMs,
   };
 }
